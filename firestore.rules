@@ -1,0 +1,225 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Shared helper primitives
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    // Only the verified owner account may create, update, or delete bar catalog documents
+    function isOwner() {
+      return isSignedIn()
+        && request.auth.token.email_verified == true
+        && request.auth.token.email == 'hugo.fellows@gmail.com';
+    }
+
+    function isValidNullablePrice(val) {
+      return val == null || ((val is int || val is float) && val >= 0 && val <= 1000000);
+    }
+
+    function isValidNullableVolume(val) {
+      return val == null || ((val is int || val is float) && val > 0 && val <= 100000);
+    }
+
+    function isValidCategory(data) {
+      return data.keys().hasAll(['name', 'sortOrder', 'isPublic', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['name', 'sortOrder', 'isPublic', 'createdAt', 'updatedAt'])
+        && data.name is string
+        && data.name.size() >= 1
+        && data.name.size() <= 80
+        && (data.sortOrder is int || data.sortOrder is float)
+        && data.sortOrder >= 0
+        && data.sortOrder <= 10000
+        && data.isPublic is bool
+        && data.isPublic == true
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidItem(data) {
+      return data.keys().hasAll([
+          'categoryId',
+          'name',
+          'costPrice',
+          'counterPrice',
+          'hasPhoto',
+          'sortOrder',
+          'isPublic',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'categoryId',
+          'name',
+          'costPrice',
+          'counterPrice',
+          'volumeMl',
+          'sourceBottleId',
+          'hasPhoto',
+          'sortOrder',
+          'isPublic',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isValidId(data.categoryId)
+        && data.name is string
+        && data.name.size() >= 1
+        && data.name.size() <= 120
+        && isValidNullablePrice(data.costPrice)
+        && isValidNullablePrice(data.counterPrice)
+        && (!('volumeMl' in data) || isValidNullableVolume(data.volumeMl))
+        && (!('sourceBottleId' in data) || data.sourceBottleId == null || isValidId(data.sourceBottleId))
+        && data.hasPhoto is bool
+        && (data.sortOrder is int || data.sortOrder is float)
+        && data.sortOrder >= 0
+        && data.sortOrder <= 100000
+        && data.isPublic is bool
+        && data.isPublic == true
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidItemPhoto(data, itemId) {
+      return data.keys().hasAll(['itemId', 'dataUrl', 'isPublic', 'updatedAt'])
+        && data.keys().hasOnly(['itemId', 'dataUrl', 'isPublic', 'updatedAt'])
+        && data.itemId is string
+        && data.itemId == itemId
+        && data.dataUrl is string
+        && data.dataUrl.size() >= 20
+        && data.dataUrl.size() <= 200000
+        && data.dataUrl.matches('^data:image/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$')
+        && data.isPublic is bool
+        && data.isPublic == true
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidMeta(data) {
+      return data.keys().hasAll(['seeded', 'updatedAt'])
+        && data.keys().hasOnly(['seeded', 'updatedAt'])
+        && data.seeded is bool
+        && data.updatedAt is timestamp;
+    }
+
+    // Shared bar categories (anyone with link can view; only verified owner can write)
+    match /bar_categories/{categoryId} {
+      allow get: if isValidId(categoryId) && (resource == null || existing().isPublic == true);
+      allow list: if existing().isPublic == true;
+
+      allow create: if isOwner()
+        && isValidId(categoryId)
+        && isValidCategory(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isOwner()
+        && isValidId(categoryId)
+        && isValidCategory(incoming())
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['sortOrder', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'sortOrder', 'updatedAt'])
+        );
+
+      allow delete: if isOwner()
+        && isValidId(categoryId)
+        && existing().isPublic == true;
+    }
+
+    // Shared bar items (public read; owner-only write)
+    match /bar_items/{itemId} {
+      allow get: if isValidId(itemId) && (resource == null || existing().isPublic == true);
+      allow list: if existing().isPublic == true;
+
+      allow create: if isOwner()
+        && isValidId(itemId)
+        && isValidItem(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && existsAfter(/databases/$(database)/documents/bar_categories/$(incoming().categoryId));
+
+      allow update: if isOwner()
+        && isValidId(itemId)
+        && isValidItem(incoming())
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && existsAfter(/databases/$(database)/documents/bar_categories/$(incoming().categoryId))
+        && (
+          incoming().diff(existing()).affectedKeys().hasOnly(['name', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['costPrice', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['counterPrice', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['volumeMl', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['sourceBottleId', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['categoryId', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['hasPhoto', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'categoryId',
+            'name',
+            'costPrice',
+            'counterPrice',
+            'volumeMl',
+            'sourceBottleId',
+            'hasPhoto',
+            'updatedAt'
+          ])
+        );
+
+      allow delete: if isOwner()
+        && isValidId(itemId)
+        && existing().isPublic == true;
+    }
+
+    // Compressed item photos (public read; owner-only write)
+    match /bar_item_photos/{itemId} {
+      allow get: if isValidId(itemId) && (resource == null || existing().isPublic == true);
+
+      allow create: if isOwner()
+        && isValidId(itemId)
+        && isValidItemPhoto(incoming(), itemId)
+        && incoming().updatedAt == request.time
+        && existsAfter(/databases/$(database)/documents/bar_items/$(itemId));
+
+      allow update: if isOwner()
+        && isValidId(itemId)
+        && isValidItemPhoto(incoming(), itemId)
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['dataUrl', 'updatedAt']);
+
+      allow delete: if isOwner()
+        && isValidId(itemId)
+        && (resource == null || existing().isPublic == true);
+    }
+
+    // One-time seed sentinel document (public read; owner-only write)
+    match /bar_meta/{metaId} {
+      allow get: if metaId == 'main';
+      allow create: if isOwner()
+        && metaId == 'main'
+        && isValidMeta(incoming())
+        && incoming().updatedAt == request.time;
+      allow update: if isOwner()
+        && metaId == 'main'
+        && isValidMeta(incoming())
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['seeded', 'updatedAt']);
+    }
+  }
+}

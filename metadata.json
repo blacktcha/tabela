@@ -1,0 +1,6 @@
+{
+  "name": "Tabela do Bar",
+  "description": "Consulte, edite e organize rapidamente os preços de custo, balcão e margem de lucro do seu bar por categoria.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
